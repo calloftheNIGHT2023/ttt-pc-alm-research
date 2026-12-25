@@ -1,0 +1,16 @@
+\begin{tabular}{lcccccccccc}
+\toprule
+ & \multicolumn{3}{c}{NLP (GloVe)} & \multicolumn{3}{c}{Graph (GINE)} & \multicolumn{4}{c}{CV (PCA-64)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-11}
+Inner loop & $2d$ & $4d$ & $8d$ & $2d$ & $4d$ & $8d$ & $2m$ & $3m$ & $4m$ & $6m$\\
+\midrule
+Selected solver & 0.774 & \textbf{0.704} & \textbf{0.666} & \textbf{0.809} & 0.685 & 0.617 & 0.222 & \textbf{0.108} & \textbf{0.097} & \textbf{0.086}\\
+\quad leaky member (PC-ALM) & 0.801 & 0.710 & \textbf{0.666} & 0.853 & 0.749 & 0.694 & 0.222 & \textbf{0.108} & \textbf{0.097} & \textbf{0.086}\\
+\quad gradient member (GD-soft) & \textbf{0.773} & 0.714 & 0.686 & 2.382 & \textbf{0.680} & \textbf{0.613} & 0.441 & 0.119 & 0.103 & 0.106\\
+\midrule
+Full-batch GD & 0.804 & 0.750 & 0.708 & 1.382 & 0.876 & 0.779 & 0.498 & 0.329 & 0.269 & 0.208\\
+Single-pass GD & 0.914 & 0.836 & 0.762 & 1.161 & 1.009 & 0.893 & 0.490 & 0.322 & 0.265 & 0.228\\
+Closed form, quadratic features & 0.911 & 0.791 & 0.730 & 1.158 & 1.034 & 0.907 & \textbf{0.205} & 0.182 & 0.182 & 0.173\\
+Transformer (additional layers) & 0.992 & 0.956 & 0.918 & 1.066 & 1.108 & 1.126 & 0.321 & 0.304 & 0.315 & 0.316\\
+\bottomrule
+\end{tabular}

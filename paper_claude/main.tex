@@ -1,0 +1,665 @@
+\documentclass{article}
+\usepackage{iclr2027_conference,times}
+\input{math_commands.tex}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[section]{placeins}
+\usepackage{url}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\Fsig}{F_{\sigma}}
+\newcommand{\sgnx}{\operatorname{sign}}
+\newcommand{\Ex}{\mathbb{E}}
+\newcommand{\Rl}{\mathbb{R}}
+\newcommand{\RSSx}{\mathrm{RSS}}
+\newcommand{\dof}{\mathrm{df}}
+\newcommand{\flr}{\mathrm{floor}}
+
+\title{What Does Test-Time Self-Iteration Require?\\Representation, Inference and Memory}
+
+\author{Anonymous authors\\
+Paper under double-blind review}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A model can revisit its context many times before answering a query. When can this improve its prediction? We study contexts that reveal the size of a difference while hiding its direction. We separate information lost in the representation from errors in predicting under each explanation and weighting the explanations. This yields six design requirements covering the observation model, constraint relaxation, noise estimation, uncertainty, solver selection and representation. We examine one implementation using test-time training with local multipliers. At fixed ridge regularization, a residual from a previous step can change an otherwise stable sign and reduce query error from $5/16$ to $1/20$ in a two-step example. On image measurements, keeping this history reduces normalized error from $.253$ to $.169$ after retraining both solvers. With eight Gaussian measurements, posterior weighting reduces excess risk by $40\%$ relative to choosing the most probable branch in the same pool. On binary classification a linear head wins. These results distinguish conditions for useful iteration from the choice of a particular solver.
+\end{abstract}
+
+\section{Introduction}
+Test-time training (TTT) lets a model update a small memory from the context before answering a query \citep{sun2024ttt}. Ridge regression already provides an exact update for a linear memory \citep{bertinetto2019r2d2,wang2026ttr}. When does an iterative update change what the model predicts?
+
+Suppose two words differ in familiarity by two units and the second and third differ by three. How far apart are the first and third? Both one and five agree with the context. Under equal probabilities, predicting three incurs squared error four on average. Committing to either explanation doubles this error. Repeatedly fitting the same observations cannot recover the missing direction.
+
+Now suppose additional observations determine the answer. A solver can still agree with every sign it inferred and underestimate a crucial difference. Solving the same regression more accurately will preserve the mistake. The distinction matters for the design of a pretrained representation. It must expose evidence about the query, and its geometry determines how a local discrepancy changes the next fit.
+
+We hypothesize that revisiting the context helps when the representation retains evidence that the current memory has failed to use and the revised prediction survives the final readout. We formulate six requirements for this hypothesis in problems with unsigned observations. They specify what to estimate, how strongly to enforce agreement, how to measure noise, which alternatives to keep, how to select an update and what information the representation must preserve.
+
+We instantiate these decisions with a TTT memory and predictive coding with augmented Lagrangian multipliers (PC-ALM) \citep{seely2026pcalm}. A matched regression exposes a residual recurrence and admits both a strict gain and simple counterexamples. We then test individual decisions on controlled tasks, intervene on frozen solvers and compare trained systems on word attributes, molecular properties and images. This order separates an algebraic possibility from the evidence for adopting it on a particular task.
+
+\section{Six requirements for self-iteration}\label{sec:setting}
+
+\paragraph{What the learner observes.}
+A frozen encoder and a projection produce keys $k\in\Rl^d$. The context supplies $K\in\Rl^{n\times d}$ with rows $k_i^\top$ and nonnegative magnitudes $y_i$. The learner estimates a memory $w$ and answers a fresh key $k_q$. At deployment, query answers enter only the evaluation. Outer training can differentiate through the learner on separate training tasks. This is supervised adaptation to contextual magnitudes, with latent signs.
+
+\paragraph{Observation model.}
+For a pair take $k=k_a-k_b$. In a standardized Gaussian model with unexplained attribute variance $\nu$, assume
+\begin{equation}
+ y=|m+e|,\quad m=k^\top u\sim\mathcal N(0,2(1-\nu)),\qquad e\sim\mathcal N(0,2\nu).
+ \label{eq:model}
+\end{equation}
+Conditional on the task, residuals are independent of all keys and of each other. For $\sigma^2=\mathrm{Var}(e)>0$ the conditional mean given $k,u$ is
+$\Fsig(m)=\sigma\sqrt{2/\pi}\exp(-m^2/(2\sigma^2))+m\,\mathrm{erf}(m/(\sqrt2\sigma))$.
+Set $F_0(m)=|m|$. We use this model to separate information and estimation errors. Real tasks have their own observation protocols.
+
+\paragraph{A common prediction criterion.}
+Let $\mathcal I=(K,y,k_q)$ include the visible context and encoded query, conditioning throughout on fixed outer parameters. For a finite latent assignment $B$, put $\pi_b=\Pr(B=b\mid\mathcal I)$ and $f_b=\Ex[Y_q\mid\mathcal I,B=b]$ on its support. Let the learner return $\hat f=\sum_b\omega_b g_b$ with nonnegative weights summing to one. Candidates omitted from the pool have weight zero. Fix any extension of $f_b$ to zero-mass states. The sum $A+C$ below is invariant to this choice.
+
+\begin{proposition}[Prediction error after self-iteration]\label{prop:criterion}
+For predictions computed from $\mathcal I$ and independent solver randomness, with finite second moments,
+\begin{align}
+ \Ex[(Y_q-\hat f)^2\mid\mathcal I,\omega,g]
+ &=\mathrm{Var}(Y_q\mid\mathcal I)+ (A+C)^2,\label{eq:criterion}\\
+ A&=\sum_b\omega_b(g_b-f_b),\qquad C=\sum_b(\omega_b-\pi_b) f_b.\nonumber
+\end{align}
+Relative to a fixed predictor $f_0$ with the same information, a strict improvement occurs exactly when $|A+C|<|f_0-\sum_b\pi_b f_b|$.
+\end{proposition}
+\begin{proof}
+The conditional mean is $\sum_b\pi_b f_b$. Subtract it from $\hat f$ and add and subtract $\sum_b\omega_b f_b$. The remaining query residual has conditional mean zero.
+\end{proof}
+
+R1--R3 concern the predictions formed along a trajectory. R4 concerns which predictions survive into the answer. R5 selects the update rule using available data. R6 determines what the learner can observe and how the same information enters an update. These decisions interact through the cross term $2AC$. A better trajectory alone need not improve the answer. We use \emph{requirement} for a decision relevant to this task family. Several answers can yield the same predictor.
+
+\subsection{R1. Observation consistency}\label{sec:learner}
+For the next result, take standard Gaussian keys $k$ and a unit vector $w^\star$. Let $m=k^\top w^\star$ and $y=|m+e|$, where $e\sim\mathcal N(0,\sigma^2)$ is independent of $k$.
+\begin{theorem}[Hard inversion and the conditional mean]
+\label{thm:l1}
+Let $\sigma>0$ and $c_\sigma=\Ex[(\Fsig(m)-|m|)|m|]$ with $m\sim\mathcal N(0,1)$.
+(a) The optimal squared-error readout given $k,w^\star$ is $\Fsig(m)$.
+(b) The unpenalized risk $R(w)=\Ex(|k^\top w|-y)^2$ has $\nabla R(w^\star)=-2c_\sigma w^\star$ and is minimized along the positive ray at $\alpha^\star w^\star$, $\alpha^\star=1+c_\sigma>1$.
+(c) $T_\tau(y,a)=y\tanh(ya/\tau)$ satisfies $\Ex[T_{\sigma^2}(y,m)\mid k]=m$. Thus the true direction solves the population normal equation with this target and zero ridge.
+\end{theorem}
+The inverse estimates a signed variable. Replacing the folded readout by the absolute latent mean inflates the fitted scale. The identity in (c) is evaluated at the truth. It gives neither finite-sample recovery nor convergence from a wrong sign. Proofs of the distributional results appear in Appendix~\ref{app:proofs}.
+
+\subsection{R2. Dual relaxation}\label{sec:relax}
+An iteration that enforces exact agreement with every signed measurement can keep correcting discrepancies due to noise. For a scalar discrepancy $r=s-k^\top w$ consider the regularized dual objective
+\begin{equation}
+ \sup_\lambda \{\lambda r-v\lambda^2/2\}=r^2/(2v),\quad v>0,\qquad
+ \lambda^+=\frac{\lambda+\rho r}{1+\rho v}.\label{eq:relax}
+\end{equation}
+The equality on the left follows by completing the square. Adding $-(\lambda'-\lambda)^2/(2\rho)$ to the objective in $\lambda'$ gives the second update. At $v=0$ the supremum is finite only for $r=0$. For independent Gaussian slack of known variance $v$ the quadratic is its negative log density up to a constant. The discrepancy of a learned activity may have a different variance from the sensor noise. Section~\ref{sec:why} derives how relaxation alters the accepted assignments even after matching the ridge penalty.
+
+\subsection{R3. Noise estimation}\label{sec:noise}
+Residuals enter both the leak and the temperature. In a fixed linear model with smoother $H$, a target $t=Kw^\star+\xi$ and independent centered noise of variance $\sigma^2$,
+\begin{equation}
+ \Ex\|(I-H)t\|^2=\|(I-H)Kw^\star\|^2+
+ \sigma^2(n-2\,\mathrm{tr}H+\mathrm{tr}H^2) .\label{eq:r4}
+\end{equation}
+Here $H$ is symmetric. The cross term has expectation zero, and the noise term is $\sigma^2\mathrm{tr}[(I-H)^2]$. For a correctly specified least-squares projection of rank $d<n$, division by $n-d$ is unbiased. Even with zero signal, $H=I/2$ gives $\Ex[\RSSx/(n-\mathrm{tr}H)]=\sigma^2/2$. Ridge shrinkage and adaptive assignments therefore require a calibration check before residuals can serve as noise estimates.
+
+\subsection{R4. Identifiability and posterior mixing}\label{sec:mix}
+\begin{proposition}[Information in the support]
+\label{prop:b3}
+(a) For noiseless observations with $n<d$, each feasible sign pattern leaves an affine solution set of dimension at least $d-n$. For $u\sim\mathcal N(0,I/d)$ and independent standard Gaussian keys, even revealing all support signs leaves $\mathrm{NMSE}\geq\kappa_d(1-n/d)$, where $\kappa_d=(1-2/\pi)/(1-2c_d^2/\pi)$ and $c_d=\Ex\|u\|$.
+(b) For $n\leq2d-2$, $w\mapsto|Kw|$ fails to be injective modulo sign for some pair of directions for every $K$. For generic $K$, $n\geq2d-1$ suffices for uniform recovery \citep{balan2006phase}.
+\end{proposition}
+Non-injectivity is a worst-case statement. It does not specify the posterior mass of any assignment. With two possible explanations of conditional means $f_1,f_2$ and probabilities $\pi,1-\pi$, committing to one of the means costs at least
+\[
+ \min(\pi,1-\pi)^2(f_1-f_2)^2
+\]
+in excess squared risk by \eqref{eq:criterion}. Global sign reversal leaves a magnitude unchanged, giving zero cost. A single predictor can also output the mixture mean directly. We test whether additional starts find better candidates and whether averaging the same candidates helps.
+
+\subsection{R5. Regime selection}\label{sec:selection}
+Consider two readouts $F_0(m)$ and $F_s(m)$ at a known $m$, $s>0$. Under noise levels $0$ and $s$ their rankings reverse. The wrong readout costs $(F_s(m)-F_0(m))^2>0$ in either regime. This example motivates validation without presupposing which solver wins. For $M$ fixed fits and an independent validation set of size $n_v$ with losses in $[0,B_0]$, the empirical winner's risk exceeds the best member risk by at most
+$2B_0\sqrt{\log(2M/\delta)/(2n_v)}$ with probability at least $1-\delta$ (Appendix~\ref{app:selection}). Four-fold refitting on support data requires a separate empirical check.
+
+\subsection{R6. Representation and differentiability}\label{sec:base}
+For independent Gaussian measurements $a\sim\mathcal N(0,I)$ of a fixed nonzero image $x$, the clean target is $Y=|a^\top x|$. A rank-$d$ linear encoder of $a$ reveals precisely $Pa$ in exact arithmetic, where $P$ projects onto its row space. Write $V=\|x\|^2$, $r=\|Px\|^2/V$ and $J(r)=2(\sqrt{1-r^2}+r\arcsin r)/\pi$.
+
+\begin{theorem}[Projection error]\label{thm:b1}
+For any square-integrable prediction $f$ from the encoded query and support independent of the query given $x$, set $\bar y=F_{\sqrt{V(1-r)}}(a^\top Px)$. Conditional on $x$,
+\begin{equation}
+ \Ex(f-Y)^2=V[1-J(r)]+\Ex(f-\bar y)^2.\label{eq:decomp}
+\end{equation}
+In \eqref{eq:model}, even given $u$, the corresponding population MSE divided by $\mathrm{Var}(y)$ is bounded below by $\flr(\nu)=[1-J(1-\nu)]/(1-2/\pi)$.
+\end{theorem}
+Thus a change of metric within a fixed row space can affect only the second term of \eqref{eq:decomp}. The oracle uses $x$ solely for analysis. The bound is on population MSE before empirical query normalization. An empirical probe residual on a learned representation is a diagnostic unless the independence assumptions are justified.
+A second issue arises when the projection is learned through a hard decision. For $U$ uniform on $[0,1]$ and $0<\phi<1$, the loss $\mathbf 1\{U<\phi\}$ has pathwise derivative zero almost surely, while its expectation has derivative one. A moving decision boundary can contribute to the derivative of expected loss. Appendix~\ref{app:boundary} gives this term. Our derivative measurements perturb solver parameters. They do not measure encoder gradients directly.
+
+\section{An implementation with TTT and PC-ALM}\label{sec:why}
+
+TTT stores the task in a memory $w$. We implement its inner loop with PC-ALM and examine the role of local credit in R2 at fixed representation (R6). Outer training uses backpropagation through unrolled training tasks. No deployment query target enters the inner loop.
+
+\paragraph{The lifted inner loop.}
+PC-ALM gives each observation an activity $s_i$ and a multiplier $\lambda_i$ for the constraint $s_i=k_i^\top w$. For $\ell_y(s)=(|s|-y)^2$, $\rho,\mu>0$ and leak $v\geq0$, one hard step is
+\begin{align}
+s_i&\leftarrow \operatorname*{arg\,min}_s\ \ell_{y_i}(s)+\tfrac{\rho}{2}(s-a_i)^2,\quad a_i=k_i^\top w-\lambda_i/\rho, \label{eq:act}\\
+\lambda&\leftarrow(\lambda+\rho(s-Kw))/(1+\rho v),\label{eq:mult}\\
+ w&\leftarrow(K^\top K+(\mu+p)I)^{-1}\{K^\top(s+\lambda/\rho)+p w\}.\label{eq:ls}
+\end{align}
+Here $p\geq0$ penalizes a change of memory. Each line uses the latest state. We break ties in favor of the positive branch. Both the hard activity and the ridge step can be computed directly. Appendix~\ref{app:dr} gives the relation to Douglas--Rachford splitting.
+Here $v$ controls the accumulation of discrepancies as in \eqref{eq:relax}. At a fixed point with $v=0$ and all $k_i^\top w\neq0$, the hard update is stationary for $\sum_i(|k_i^\top w|-y_i)^2+\tfrac{\rho\mu}{2}\|w\|^2$ (Appendix~\ref{app:proofs}). We next separate two effects of the multiplier.
+
+\subsection{Assignment margins at fixed regularization}
+Write $R_\alpha=(K^\top K+\alpha I)^{-1}K^\top$ and $H_\alpha=KR_\alpha$.
+For signs $b\in\{-1,1\}^n$ and $y_i>0$, define $t_b=b\odot y$, $w_b=R_\alpha t_b$ and
+\begin{equation}
+ m_i(b)=b_i(H_\alpha t_b)_i/y_i,\qquad M(b)=\min_i m_i(b).
+ \label{eq:margin}
+\end{equation}
+The margin measures the fitted magnitude relative to its observation, with a negative value for a sign disagreement. Alternating sign ridge sets $b=\sgnx(Kw)$ and $w\leftarrow w_b$. Away from ties, $w_b$ reproduces its assignment exactly when $M(b)>0$.
+
+\begin{theorem}[Admissible signed fits]\label{thm:l2}
+Fix $K,y,\rho,\mu,v,p$. Put $D_v=1+(2+\rho)v$ and
+\begin{equation}
+ \alpha=\mu_v=\frac{\rho\mu D_v}{2(1+\rho v)},\qquad
+ \eta_v=\frac{2}{(2+\rho)(1+\rho v)}. \label{eq:threshold}
+\end{equation}
+A hard fixed point with assignment $b$ exists exactly when $m_i(b)\geq\eta_v$ for every $i$, with equality allowed only for $b_i=+1$. Its state is unique for that assignment,
+\[
+ w=w_b,\qquad \lambda=2(t_b-Kw_b)/D_v,\qquad s=Kw_b+v\lambda .
+\]
+\end{theorem}
+The proof in Appendix~\ref{app:fixed} eliminates $s$ and $\lambda$ and checks the sign of the shifted activity center.
+
+To hold $\alpha$ fixed as $v$ varies, set $\mu=2\alpha(1+\rho v)/(\rho D_v)$. The candidate fits then stay fixed while increasing $v$ admits more assignments by lowering $\eta_v$. A large threshold can also exclude a correct assignment. This fixed-point result alone makes no convergence or risk claim.
+
+\paragraph{Geometry at a fixed information level.}
+For $K=XA^\top$ with invertible $A$, the equivalent raw-coordinate penalty is $\alpha\|A^{-\top}w_{\rm raw}\|^2$. Even at identical singular values and row space, rotating the metric can raise $M(b)$ from $1/4$ to $3/4$ across a threshold of $1/2$ (Appendix~\ref{app:fixed}). We therefore fix the full matrix $K$ when testing credit.
+
+\subsection{The effect of history at finite depth}
+\begin{theorem}[Identical ridge solves, different assignments]\label{thm:finite}
+Take $0<\rho\leq2$, $v=(2-\rho)/\rho^2$, $p=0$ and $\mu=\alpha$. Define $\gamma=\rho/(2+\rho)$, $h_t=\lambda_t/\rho$, $h_0=0$ and $z_t=Kw_t$. Then $\mu_v=\alpha$, $\eta_v=\gamma$ and \eqref{eq:act}--\eqref{eq:ls} reduce exactly to
+\begin{equation}
+ b_t=\sgnx(z_t-h_t),\qquad h_{t+1}=\gamma(h_t+t_{b_t}-z_t),\qquad
+ w_{t+1}=R_\alpha t_{b_t}. \label{eq:rec}
+\end{equation}
+Starting at $w_0=w_b$ with $M(b)>0$, alternating sign ridge stays there. The lifted iteration changes assignment in finite time if $M(b)<\gamma$ and keeps it forever if $M(b)\geq\gamma$.
+\end{theorem}
+While the assignment persists, $h_t=c_t(t_b-Kw_b)$ with $c_t=\gamma(1-\gamma^t)/(1-\gamma)$. The threshold $c_t/(1+c_t)$ increases to $\gamma$, proving the switch criterion once the recurrence holds (Appendix~\ref{app:fixed}).
+
+\paragraph{Visibility at the query.}
+With matched ridge and a common start, the first fits agree. Flipping signs in $F$ changes the fit by $-2R_\alpha\mathrm{diag}(\mathbf1_F)t_{\rm plain}$, which can vanish. A query change $\Delta$ from $f$ lowers conditional squared risk exactly when $2(\bar f-f)\Delta>\Delta^2$, where $\bar f$ is the conditional target mean.
+
+\begin{proposition}[Strict two-step separation]\label{prop:separation}
+Let $w^\star=(1,1)^\top$, $y=|Kw^\star|$, $\alpha=1/3$ and $w_0=(1,-1/4)^\top$. Use
+\[
+ K=\begin{pmatrix}1&0\\0&-1\\1&1\end{pmatrix},\qquad
+ q\ \text{uniform on }\{(1,-2)^\top,(2,1)^\top\}.
+\]
+For the loss $(|q^\top w|-|q^\top w^\star|)^2$, direct ridge on $y$ and any positive number of alternating sign ridge steps have risk $5/16$. Two steps of \eqref{eq:rec} have risk $1/20$ exactly when $\gamma>1/5$, and $5/16$ otherwise.
+\end{proposition}
+\begin{proof}
+Both first solve for $t=(1,1,2)^\top$, obtaining $w_1=(27,-3)^\top/20$ and $z_1=(27,3,24)^\top/20$. All predictions are positive, so plain reassignment stops. Now $h_1=\gamma(0,3,5)^\top/4$. Only the second center can become negative, precisely when $3/20-3\gamma/4<0$. Flipping that target gives $w_2=(9,9)^\top/10$. The magnitude errors on the two fresh keys are $(13,-9)/20$ and $(-1,-3)/10$, respectively. Averaging their squares proves the claim.
+\end{proof}
+
+The strict gap persists near the start for $\gamma>1/5$. Initializing at $(1,1)^\top$ yields a tie. A quadratic fit to $y^2$ on $(k_1^2,k_1 k_2,k_2^2)$ recovers $(1,2,1)$ exactly. Equation~\eqref{eq:rec} implements the history without explicit activities.
+
+\begin{corollary}[Retuning a fixed ridge penalty]\label{cor:tuning}
+For the same observations and start, direct ridge and alternating sign ridge have risk at least $4/45>1/20$ at every positive iteration for any fixed $\beta\geq0$.
+\end{corollary}
+On the same example, a schedule with $\beta_1>1$ and $\beta_2=0$ reaches zero risk. Appendix~\ref{app:fixed} proves the bound. A dynamic ridge controller and a solver that stores the same residual are therefore important controls.
+
+\subsection{Soft activities and prediction}
+Weight the two constrained minima by $\exp(-\mathrm{cost}/\tau)$. When $\rho|a|\leq2y$, their weighted mean is
+\[
+ s=\frac{\rho a+2y\tanh(2\rho ya/((2+\rho)\tau))}{2+\rho}.
+\]
+An infeasible candidate is clipped to zero before weighting. For $\rho=2$ with both branches feasible and $p=v=0$, the target in \eqref{eq:ls} is $2s-a=T_\tau(y,a)$. The image solver uses $\rho=1$, adaptive leak and proximal damping. The previous multiplier shifts the center and the new one changes the target (Appendix~\ref{app:fixed}).
+
+\paragraph{Noise, alternatives and selection.}
+Algorithm~\ref{alg:learner} uses the raw support residual mean to control both temperature and leak. We treat this quantity as a scale proxy (R3). Different initializations provide candidate predictions. A locked rule selects the smallest residual or averages predictions with residual weights (R4). These weights have no general posterior calibration guarantee. On words and molecules we also compare two separately trained solvers by validation within the support (R5).
+
+\section{Mathematical checks and mechanism experiments}\label{sec:mech}
+\paragraph{Observation and residual scale (R1, R3).}
+Starting at the true parameter with $\sigma=.5$ and $n=64d$, hard empirical risk minimization gives a norm of $1.0246$ against $1.0231$ predicted by Theorem~\ref{thm:l1}. At $4d$ and the same noise, changing only the readout of the hard fit to the folded mean reduces normalized excess risk from $.445$ to $.350$. The known-temperature posterior update with folded readout gives $.177$, while gradient minimization with that readout gives $.126$. Unbiasedness at the truth leaves finite-step and estimation errors. Correcting residual degrees of freedom raises the ratio to the oracle magnitude residual from $.666$ to $.888$ at $4d$ and from $.838$ to $.958$ at $8d$.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_mechanisms.pdf}
+\caption{\textbf{Controlled mathematical checks.} (a) The Gaussian oracle follows the R6 floor within 0.0045. (b) Revealing support signs leaves the R4 bound below $d$ samples. (c) Hard inversion inflates the fitted norm. (d) Among converged runs, fixed-point weights agree with ridge at $\mu_v$ within $4.4\times10^{-15}$. Convergence ranges from 60\% to 100\%. The unadjusted reference averages all runs. (e) The cubic control uses optimal and random features. (f) Exact two-step query error from Proposition~\ref{prop:separation}.}
+\label{fig:mech}
+\end{figure}
+\paragraph{Projection and uncertainty (R4, R6).}
+Figure~\ref{fig:mech} separates the query floor from support ambiguity. Appendix~\ref{app:features} treats fixed features. At $2d$ and $\sigma=.1$, the excess risks for one start, the best of 16 by support fit and the weighted mean in Figure~\ref{fig:controlled}d are $1.988$, $.106$ and $.104$. A 1024-task check gives $2.034$, $.145$ and $.141$. Search dominates in both runs with averaging over the same fits.
+
+\paragraph{Matched regularization (R2).}\label{sec:verify}
+In Figure~\ref{fig:controlled}b the best observed leak shifts from zero at $\sigma=0$ to $.1$ at $\sigma=.3$. Holding $\mu$ fixed also changes $\mu_v$ in \eqref{eq:threshold}. This sweep therefore combines regularization and assignment changes. Theorem~\ref{thm:finite} separates the latter exactly. We checked the original update by minimizing on the two half-lines in rational arithmetic, testing all eight sign patterns at three penalties and four leaks. All 96 checks agreed with Theorem~\ref{thm:l2}. We also replayed 16 steps at $\gamma=.01,.02,\ldots,.50$ and checked 82 fixed penalties against Corollary~\ref{cor:tuning}.
+At the wrong fit the minimum margin is $3/20$. From the original start, changing the second sign at step two requires $\gamma>1/5$. The gap between these thresholds comes from the first residual (Appendix~\ref{app:fixed}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_controlled.pdf}
+\caption{\textbf{Mechanism controls.} (a) Inversion (R1). (b) Leak sweep (R2) at fixed nominal penalty. (c) Residual correction (R3) at $4d/8d$ reaches $.94/.98$ of the oracle residual at $\sigma=.25$ and $.89/.96$ at $\sigma=.5$. (d) Search over 16 starts (R4) accounts for most of the observed improvement. (e) Derivatives of solver parameters on 4096 tasks (R6). (f) The switching threshold at a signed fit approaches $\gamma$ (R2).}
+\label{fig:controlled}
+\end{figure}
+
+\paragraph{Frozen path interventions.}
+Write $E_{ij}$ for frozen mean query error with multiplier inputs enabled ($1$) or disabled ($0$) in the activity and weight paths, respectively. Additive effects predict $E_{11}-E_{10}-E_{01}+E_{00}=0$. Each run recomputes subsequent residuals and readout weights. Disabling both paths also changes effective regularization (Appendix~\ref{app:fixed}).
+
+\section{Held-out tasks}\label{sec:real}
+We average normalized mean squared error (NMSE) over sequences of 64 queries (Appendix~\ref{app:details}).
+We predict absolute differences of MRC attributes \citep{coltheart1981mrc} from GloVe \citep{pennington2014glove}, training on seven attributes and evaluating on five held-out attributes. On QM9 molecules \citep{ramakrishnan2014qm9}, a frozen four-layer GINE \citep{hu2020pretraining} was pretrained on 14 properties. We hold out five others.
+Each image measurement task uses a grayscale CIFAR-10 image \citep{krizhevsky2009cifar}, Gaussian measurement vectors and a 64-dimensional key ($m=64$). Support magnitudes have additional noise $\max(|a^\top x|+.01\epsilon,0)$, $\epsilon\sim\mathcal N(0,1)$. Queries target clean magnitudes. This noise enters after folding.
+
+\begin{table}[t]
+\caption{\textbf{Held-out NMSE in the original comparison protocol.} Two-seed means. Selection uses four support folds on words and molecules. On images the training-selected solver uses eight chains. Bold denotes the lowest displayed error.}
+\label{tab:real}
+\centering\small
+\resizebox{\linewidth}{!}{%
+\input{tables/table_real.tex}}
+\end{table}
+
+\paragraph{Solver choice (R5).}
+On molecules at $2d$, validation gives $.809$ against $.853$ for PC-ALM and $2.382$ for GD-soft. At $8d$, GD-soft wins ($.613$ versus $.617$ selected and $.694$ for PC-ALM). On words at $4d$ the two members differ by $.004$. Selection costs ten member runs and each solver learns its own projection. The selected pipeline beats the quadratic head in nine of ten columns, losing on images at $2m$ ($.222$ versus $.205$).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_geometry_credit.pdf}
+\caption{\textbf{Geometry, credit and new measurements.} Each marker is one outer seed at 128 observations. (a) Frozen quadratic head under two projection changes. (b) The first bit enables credit in the activity center, the second in the weight update. (c) New measurement tasks with two quadratic heads and two chain counts. Scales differ across panels.}
+\label{fig:geometry}
+\end{figure}
+\paragraph{Frozen geometry and credit (R2, R6).}
+At 128 measurements, replacing a learned projection with a scaled orthonormal basis of the same row space raises quadratic-head NMSE from $.201/.202$ to $.957/.961$ across seeds (Figure~\ref{fig:geometry}a). The Gaussian information floor stays fixed. In a frozen 32-chain PCA solver, disabling both multiplier inputs gives $.457/.441$, keeping only activity credit gives $.325/.341$, and keeping only weight credit gives $.494/.481$. Both inputs together give $.178/.177$, an interaction of $-.183/-.205$ (Figure~\ref{fig:geometry}b).
+
+\paragraph{New measurements (R4).}
+On fresh measurements from the same image library, the 32-chain solver scores $.178/.173$ against $.195/.196$ and $.193/.194$ for two adjusted quadratic heads (Figure~\ref{fig:geometry}c). At eight starts the paired intervals against the native head include zero. The heads are much cheaper (Appendix~\ref{app:details}).
+
+\paragraph{History after retraining (R2, R3).}
+Two end-to-end adaptive ridge solvers share the activity cap, proximal rule, 32 starts and 100 steps. On 256 PCA-64 tasks at $n=128$, retaining credit (Full) gives $.16916$ NMSE versus $.25312$ for current-step credit alone (Reset), at $11.47$ and $11.39$ ms per task. Zero-centered dynamic ridge reaches $.23389$. The residual scale remains a proxy.
+
+\paragraph{Task dependence (R1, R6).}
+With frozen ResNet-50 keys and the magnitude of a random linear function as target, Full, Reset and zero-centered ridge score $.00196$, $.01818$ and $.01936$ NMSE. Retraining on five-versus-five CIFAR-10 class splits yields $72.88\%$, $71.65\%$ and $74.50\%$ accuracy. Linear ridge with an intercept reaches $75.79\%$.
+
+\paragraph{Final readout (R4).}
+Sharing credit across chains after step four reduces frozen log loss on discrete cosine transform (DCT) signs from $.64852$ to $.64646$ bits per unknown sign. Clearing history gives $.64659$. After retraining, shared credit scores $.64977$, dynamic ridge $.64210$ and a multi-start closed-form head $.69263$ (Appendix~\ref{app:extended}).
+
+\paragraph{Scope of the six requirements.}
+Tables~\ref{tab:mech}--\ref{tab:routes} separate three effects. For folded observations, cross-fitting improves on the degrees-of-freedom correction at $n=192$. Screening raises variance estimation error at $n=72$ (R1, R3). At $n=8$, posterior weighting within a fixed pool lowers excess risk from $.03162$ to $.01911$. Adaptive relaxation shows no clear gain over constant relaxation or dynamic ridge (R2, R4). Rescaling features changes $27$--$38\%$ of solver choices. Correcting both metrics restores all choices, yet the support mean beats selection on all three new targets (R5, R6).
+
+\section{Related work}
+TTT and fast weights learn contextual updates \citep{sun2023ttt,sun2024ttt,schlag2021fastweights}, while differentiable ridge solvers and test-time regression make the memory fit explicit \citep{bertinetto2019r2d2,wang2026ttr}. Predictive coding introduces local activities and PC-ALM adds multipliers \citep{whittington2017predictive,seely2026pcalm}. Phase retrieval already uses iterative projections, splitting and gradient methods \citep{fienup1982phase,bauschke2002phase,candes2015wf}. Our gradient controls update the task memory. They differ from the full TTT-MLP architecture.
+
+\section{Conclusion}
+The six requirements separate missing evidence from errors in fitting and combining explanations. Local history helps on amplitude tasks even after retraining the comparison solver. Classification favors a linear head and coding favors dynamic ridge. A useful correction must survive the readout and justify its cost against simpler predictors.
+
+\subsection*{Reproducibility statement}
+The supplement includes exact checks, table and figure scripts, per-task calibration scores, a replay of posterior predictions from checkpoints and a replay of fold decisions from paired features.
+
+\subsection*{AI use statement}
+Generative AI tools assisted with mathematical derivations, manuscript drafting and revision, implementation of checks, and figure generation from saved results.
+
+\bibliography{references}
+\bibliographystyle{iclr2027_conference}
+
+\clearpage
+\appendix
+
+\section{Proofs}
+\label{app:proofs}
+
+\subsection{R1. Conditional targets and fitted scale}
+(a) $\Ex[y\mid k]=\Fsig(m)$ and $\Fsig(0)=\Ex|e|$.
+(b) $m+e$ takes both signs conditional on $m$ with positive probability, so $\Fsig(m)>|m|$ strictly. Conditioning on $k$, $\nabla R(w^\star)=2\Ex[(|m|-\Fsig(m))\sgnx(m)k]$. Writing $k=mw^\star+k_\perp$ with $k_\perp$ centered and independent of $m$, $\nabla R(w^\star)=-2c_\sigma w^\star$. On the ray, $R(\alpha w^\star)=\alpha^2-2\alpha(1+c_\sigma)+\Ex y^2$. Standardizing the two Gaussians $m$ and $m+e$ and using the absolute moment $J$ in the proof of Theorem~\ref{thm:b1} gives the closed form
+$\alpha^\star=\sqrt{1+\sigma^2}J(1/\sqrt{1+\sigma^2})=2(\sigma+\arctan(1/\sigma))/\pi$.
+(c) For $S\sim\mathcal N(m,\sigma^2)$, $\Pr(S>0\mid |S|=y)=(1+e^{-2ym/\sigma^2})^{-1}$. The conditional mean of $S$ is $T_{\sigma^2}(y,m)$, giving the identity by iterated expectation. In the feasible case the candidate activities $(\pm2y+\rho a)/(2+\rho)$ have costs $\rho(y\mp a)^2/(2+\rho)$, yielding the stated Gibbs average.
+
+\subsection{R2. Fixed penalties and finite steps}\label{app:fixed}
+At a fixed point with $v=0$, $s=Kw$. The activity step's first-order condition at $s_i\neq0$ is $\ell'(s_i)+\lambda_i=0$, i.e.\ $\lambda_i=-2(|k_i^\top w|-y_i)\sgnx(k_i^\top w)$, and the parameter step gives $\mu w=K^\top\lambda/\rho$. Together, $\sum_i2(|k_i^\top w|-y_i)\sgnx(k_i^\top w)k_i+\rho\mu w=0$.
+
+\paragraph{Proof of Theorem~\ref{thm:l2}.}
+Write $z=Kw$ and $a=z-\lambda/\rho$. Comparing the two half-lines in \eqref{eq:act} gives $b=\sgnx(a)$ and $(2+\rho)s=2t_b+\rho z-\lambda$.
+At a fixed point \eqref{eq:mult} gives $s-z=v\lambda$, including at $v=0$. Hence $D_v\lambda=2(t_b-z)$. Substituting into \eqref{eq:ls} cancels $p w$ and gives $\mu w=(v+1/\rho)K^\top\lambda$, the stated ridge equation. Finally,
+$b_i a_i/y_i=(1+2/(\rho D_v))(m_i(b)-\eta_v)$.
+This condition also suffices, since the reconstructed state then satisfies each update.
+
+\paragraph{Proof of Theorem~\ref{thm:finite}.}
+Write $a_t=z_t-h_t$. Then $s=(1-\gamma)t_{b_t}+\gamma a_t$ and $h_{t+1}=(s-a_t)/(1+\rho v)$. Since $1+\rho v=2/\rho$, we have $s+h_{t+1}=t_{b_t}$. Substitution gives \eqref{eq:rec} and $D_v=4/\rho^2$ gives $\mu_v=\mu$. While $b$ persists from $w_b$, $z_t=Kw_b$ and $h_t=c_t(t_b-Kw_b)$ with $c_t=\gamma(1-\gamma^t)/(1-\gamma)$. The signed center divided by $y_i$ is $(1+c_t)m_i(b)-c_t$. The threshold $c_t/(1+c_t)$ increases strictly from zero to $\gamma$. A strict crossing forces a switch.
+
+\paragraph{Geometry at fixed information.}
+Let $K=XA^\top$ for invertible $A$. In the original coordinates the penalty becomes $\alpha\|A^{-\top}w_{\rm raw}\|^2$, so
+\[
+ H_\alpha=X\{X^\top X+\alpha(A^\top A)^{-1}\}^{-1}X^\top .
+\]
+Thus even at fixed information and spectrum the orientation of the metric matters. Take $X=I_2$, $y=b=(1,1)^\top$, $\alpha=1$ and $A_1=\mathrm{diag}(\sqrt3,1/\sqrt3)$. Then $H_1=\mathrm{diag}(3/4,1/4)$. With $A_2=A_1Q^\top$ for an orthogonal $Q$ whose first column is $y/\sqrt2$, the smoother becomes $QH_1Q^\top$. The minimum margin rises from $1/4$ to $3/4$. Only the second fit clears the threshold $1/2$ at $\rho=2,v=0$. To isolate credit we must now hold the entire matrix $K$ fixed.
+
+\paragraph{Credit in the soft solver.}
+For an arbitrary activity, including the clipped Gibbs average, define $\tilde t=(s-\gamma a)/(1-\gamma)$ with $a=Kw-h$, $h=\lambda/\rho$ and $\gamma=\rho/(2+\rho)$. If both branches are feasible, $\tilde t$ is their probability-weighted signed magnitude. Direct substitution into \eqref{eq:mult} gives
+\begin{equation}
+ h^+=\kappa(\tilde t-a),\qquad s+h^+=\tilde t+(\kappa-\gamma)(\tilde t-a),
+ \qquad \kappa=\frac{1-\gamma}{1+\rho v}. \label{eq:softbridge}
+\end{equation}
+This identity separates the role of the previous residual in choosing $\tilde t$ from that of the new residual in the regression target. The matching condition in Theorem~\ref{thm:finite} sets $\kappa=\gamma$. At the deployed $\rho=1$, instead, $\kappa-\gamma=(1-v)/(3(1+v))$. At $v<1$ the target extends past $\tilde t$ away from $a$, whereas at $v>1$ it lies between them. The proximal term still damps the weight step. This algebra applies at each realized state even if $v$ varies. It makes no assumption that any particular trajectory crosses $v=1$.
+The two cancellations in Theorem~\ref{thm:finite} have distinct roles. At a common state $(z,h)$ with the activity path on, dropping the weight path replaces the target $t_b$ by $s=t_b-h^+$. With both paths disabled the target becomes $(1-\gamma)t_{\sgnx(z)}+\gamma z$. Even though $\mu$ is unchanged, the latter update has effective ridge $\mu/(1-\gamma)$ at a fixed assignment, by its normal equation. This explains why the exact comparison uses alternating sign ridge as a separate control. A zero-multiplier ablation in a trained model does not isolate the matched-penalty effect.
+
+\paragraph{Proof of Corollary~\ref{cor:tuning}.}
+Let $u=1/(1+\beta)$ and $c=2/(3+\beta)$. The first fit is $(u+c,c-u)^\top$. Its two query predictions are $3u-c$ and $u+3c$, both positive. The risk is
+\[
+ \tfrac12[(3u-c-1)^2+(u+3c-3)^2]
+ =5[(u-3/5)^2+(c-4/5)^2]\geq5(4/5-2/3)^2 .
+\]
+For $\beta\leq1$ the support signs stay positive, including the prescribed tie at $\beta=1$. For $\beta>1$ the second sign flips, giving the stable fit $3(1,1)^\top/(3+\beta)$ and risk $5\beta^2/(3+\beta)^2>5/16$.
+For the hard solver, the margin criterion can be tested without looking at queries. At the wrong fit in Proposition~\ref{prop:separation}, $M=3/20$. For the original start, $h_{1,2}=3\gamma/4$. While the signs persist, $h_{t+1,2}=\gamma(h_{t,2}+17/20)$ for $t\geq1$. This sequence increases to $17\gamma/[20(1-\gamma)]$. Below or at $3/20$ the assignment persists. Between $3/20$ and $1/5$ a switch is delayed, including the tie at $1/5$. Above $1/5$ the second sign flips immediately after the first fit. The other two centers stay positive until then. The distinction between the initial iterate and the fitted state matters because history depends on both.
+
+\paragraph{Splitting interpretation}\label{app:dr}
+For $p=v=0$ let $h=\lambda/\rho$, $a=Kw-h$, $S=\mathrm{prox}_{\sum_i\ell_{y_i}/\rho}(a)$. Then $h^+=S-a$ and
+$a^+=a+H_\mu(2S-a)-S$. As $\mu\downarrow0$, $H_\mu$ tends to the orthogonal projector onto $\mathrm{range}(K)$, giving the Douglas--Rachford update. The nonconvex activity admits ties, so this identity supplies no global convergence guarantee.
+
+\subsection{R3. Residual degrees of freedom}
+Equation~\eqref{eq:r4} follows by expanding the square and using $\Ex[\xi\xi^\top]=\sigma^2 I$. For ordinary least squares, $H^2=H$ and $(I-H)K=0$. Both simplifications can fail with ridge.
+Even when the signed signal is known up to a linear fit, the residual is a statistic of the same data used in fitting. With selected signs the effective noise can depend on $H$ and can be correlated with the signal. Conditioning on the selected signs need not restore isotropic noise.
+
+\subsection{R4. Support and prediction}
+For part (a) of Proposition~\ref{prop:b3}, given a feasible $b$, $Kw=b\odot y$ leaves a translate of $\ker K$. With signed data and Gaussian prior the unobserved coordinates remain independent Gaussians on this kernel. Given $k_q$ the signed query thus has posterior variance $v_q=\|P_{\ker K}k_q\|^2/d$ and $\Ex v_q=1-n/d$ almost surely in the design. For $Z\sim\mathcal N(0,1)$ and $a\geq0$, $\mathrm{Var}|Z+a|$ is minimized at zero. Indeed, its derivative is $2\,\mathrm{Cov}(|Z+a|,\sgnx(Z+a))$, nonnegative since the conditional sign mean given magnitude $s$ is the increasing function $\tanh(as)$. Scaling yields the lower bound $(1-2/\pi)v_q$. Divide by $\mathrm{Var}(|k_q^\top u|)=1-2c_d^2/\pi$, where $c_d=\sqrt{2/d}\,\Gamma((d+1)/2)/\Gamma(d/2)$. At $n=0$ the conditional mean $\sqrt{2/\pi}\|k_q\|/\sqrt d$ attains equality.
+
+For (b), if $|Kw|=|Kw'|$ the rows partition into those annihilating $w-w'$ and those annihilating $w+w'$. With $2d-1$ generic rows one group spans. With at most $2d-2$ rows, partition into two sets of size at most $d-1$, choose nonzero vectors $a,b$ orthogonal to the respective groups and compare $a+b$ with $a-b$. These have equal magnitudes and differ modulo sign.
+\paragraph{Mixtures.}
+For a two-point posterior with masses $\pi,1-\pi$ and conditional query means $f_1,f_2$, the optimal mean is $\bar f=\pi f_1+(1-\pi)f_2$. The excess risk of committing to the first component is $(f_1-\bar f)^2=(1-\pi)^2(f_1-f_2)^2$, and analogously for the second. This restricts component selection only. The empirical residual weights need not equal posterior probabilities.
+
+\subsection{R5. Independent validation}\label{app:selection}
+Train $M$ members, reserving $n_v$ independent observations from the task for validation. For losses in $[0,B_0]$, condition on the fits. Hoeffding's inequality and a union bound give $\max_j|\hat R_j-R_j|\leq B_0\sqrt{\log(2M/\delta)/(2n_v)}$ with probability $1-\delta$ or greater. Comparing the validation winner to the population winner twice gives at most twice this bound in excess risk. This argument covers a single independent split with fixed fits. The four-fold procedure and full-context refit are empirical.
+
+\subsection{R6. Projection and moving boundaries}\label{app:boundary}
+Given $x$, decompose $a^\top x=a^\top Px+a^\top(I-P)x$. The terms are independent Gaussians. The second has variance $V(1-r)$ and is independent of the support and the encoded query. Thus $\bar y$ is the conditional mean. Orthogonality of the conditional residual leaves $V-\Ex\bar y^2$ as the irreducible term.
+For two copies of the signed measurement with identical observed part and independent missing parts, the standardized variables $Z,Z'$ have correlation $r$ and $\Ex\bar y^2=V\Ex|ZZ'|$. Put $\theta=\arccos r$. In polar coordinates of two independent standard normals, $(Z,Z')=R(\cos t,\cos(t-\theta))$, with $t$ uniform and $\Ex R^2=2$. Splitting the integral at the zeros of the cosines gives
+\[
+ \Ex|ZZ'|=\frac1\pi\int_0^{2\pi}|\cos t\cos(t-\theta)|\,dt
+ =\frac2\pi\{\sin\theta+(\pi/2-\theta)\cos\theta\}=J(r).
+\]
+For \eqref{eq:model} take $V=2$, $r=1-\nu$, and divide by $2(1-2/\pi)$. Since $J'(r)=2\arcsin(r)/\pi$, the floor increases from zero to one.
+\paragraph{Differentiation through a hard assignment.}
+For a finite hard iteration, suppose task space splits into finitely many regions with smooth moving interfaces under scalar parameter $\phi$, task density $p_D$ independent of $\phi$, integrable dominated derivatives inside each region and integrable boundary traces. Differentiating each regional integral by transport and adding the two opposite normals at each interface gives
+\[
+ L'(\phi)=\Ex[\partial_\phi\ell]+\sum_{\Gamma}\int_\Gamma
+ (\ell_{\rm left}-\ell_{\rm right})V_{\rm left}p_D\,dS ,
+\]
+where $V_{\rm left}$ is outward normal velocity from the left region. A pathwise derivative omits the boundary term, which may be zero. A positive temperature alone does not guarantee low variance. On the hard derivative ladder, finite differences over $h\in[.05,.4]$ gave slopes $.035$--$.21$ across eight settings while the pathwise estimates had magnitude below $.0165$.
+These are derivatives with respect to log penalty or log leak. They quantify sensitivity over finite step sizes. They cannot by themselves identify the derivative of an encoder or the limiting slope at zero step size.
+
+\section{Fixed-feature control}\label{app:features}
+Consider a separate noiseless problem $g(u^\top x)$ with $g=\mathrm{He}_3/\sqrt6$, $x\sim\mathcal N(0,I_d)$, $d\ge2$, and $u$ uniform on the unit sphere.
+\begin{theorem}[Fixed-feature floor]\label{thm:features}
+For any fixed $M$ square-integrable features independent of $u$, $M\geq d$, the mean squared error of any linear combination with task-dependent coefficients is at least
+$\frac{d-1}{d+2}\max\{0,1-(M-d)/N_3\}$, where $N_3=\binom{d+2}{3}-d$.
+\end{theorem}
+\begin{proof}
+For $f_u(x)=g(u^\top x)$ and Gaussian $x$, $\langle f_u,f_v\rangle=(u^\top v)^3$. The covariance operator $\Ex_uf_u\otimes f_u$ has the nonzero spectrum of the kernel $(u^\top v)^3$ on the sphere, which the Funk--Hecke formula diagonalizes in spherical harmonics. The polynomial $t^3$ has Gegenbauer components of degrees 1 and 3 only. The degree-1 eigenvalue is $3/(d(d+2))$ (multiplicity $d$) and, since the trace is 1, the degree-3 eigenvalue is $(d-1)/((d+2)N_3)$ (multiplicity $N_3$). The best $M$-dimensional $u$-independent approximation leaves at least the eigenvalues outside the top $M$.
+\end{proof}
+This result concerns a common feature span. A task-dependent kernel span or a learned extra layer need not satisfy that restriction. Table~\ref{tab:exact} reports finite empirical comparisons on the cubic family.
+\begin{table}[t]
+\caption{\textbf{Cubic single-index control} ($\nu=0$). The upper panel reports success rates (query MSE $<0.05$) at $n=4d$, 64 tasks per cell. The lower panel reports a trained projection and inner loop ($d=32$, 64-dim observations with unknown 32-dim signal subspace), success at $n=4d$ (0.90 for each of two seeds) and overlap of the learned keys with the signal subspace.}
+\label{tab:exact}
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+Inner loop / head & $d=16$ & 32 & 64 & 128 & 256\\
+\midrule
+Lifted self-iteration (1 start) & 0.94 & 0.94 & 0.95 & \textbf{1.00} & \textbf{1.00}\\
+Backprop, Adam ($64\times3$ starts) & 1.00 & 0.83 & 0.34 & 0.00 & 0.00\\
+Backprop, Levenberg--Marquardt (64) & 0.94 & 0.55 & 0.02 & 0.00 & 0.00\\
+Random features / RBF / cubic kernel & 0.00 & 0.00 & 0.00 & 0.00 & 0.00\\
+Additional layer (2-layer MLP) & 0.00 & 0.00 & 0.00 & 0.00 & 0.00\\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\begin{tabular}{lcc}
+\toprule
+TTT inner loop & success & overlap\\
+\midrule
+Lifted self-iteration & \textbf{0.90} & \textbf{0.999}\\
+single-pass GD & 0.00 & 0.51\\
+full-batch GD (30/150 steps) & 0.00 & 0.49\\
+closed-form ridge & 0.00 & 0.42\\
+Transformer (30k steps) & 0.00 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental details}
+\label{app:details}
+\paragraph{Controlled bases.}
+The inversion and scale checks use $d=32$ with 512 tasks per cell in float64. They start at the true parameter to isolate local behavior. In Figure~\ref{fig:controlled}a, hard and posterior iterations use 400 steps and gradient ERM uses 2000. The scale check uses 300 posterior steps with known variance. It divides the in-sample residual mean or its corrected version by an independent estimate of $\Ex[(|m+e|-|m|)^2]$ from 4096 fresh observations at the true parameter. For a standard normal $m$, the population reference equals $2+\sigma^2-2\alpha^\star$, strictly below $\sigma^2$ for $\sigma>0$ by Theorem~\ref{thm:l1}. These diagnostics use privileged information unavailable at deployment. The leak sweep uses random starts and 300 iterations, with success defined as overlap above .95. In Figure~\ref{fig:mech}c, 128 tasks per cell start at truth and use 2500 gradient steps. Panel (d) uses 128 tasks, $d=16$, $n=3d$, $\rho=1$ and $\mu=2$. The first series is the maximum relative difference for converged tasks (up to 60,000 steps, last relative step below $10^{-12}$). The unadjusted penalty series is a mean over all tasks including nonconvergence. Their difference cannot estimate a treatment effect. We use the analytic scale and projection floor in place of archived numerical integrals.
+
+\paragraph{Derivative and mixture checks.}
+For derivatives we use $h\in\{.4,.2,.1,.05,.025,.0125\}$ in log parameters on 4096 tasks, 2000 bootstrap resamples and pathwise derivatives in four chunks. Figure~\ref{fig:controlled}d uses the 512-task run. The separate 1024-task check uses the same noise and scores the first chain, the chain minimizing the support sum of squared magnitude errors and the weighted prediction on the same candidate pool. The weights are proportional to $\exp(-\RSSx_j/(2\sigma^2))$, a support score that differs from the folded likelihood. Each chain uses 200 PC-ALM steps and 100 posterior refinement steps.
+\paragraph{Image tasks.}
+Table~\ref{tab:real} uses seeds 449101/449102 and 1024 sequences per cell. Figure~\ref{fig:geometry} instead uses outer seeds 101301/101302, 512 sequences per seed and length, and 64 queries per sequence. Its first two panels reuse earlier tasks. For the last panel, task seeds 101521/101522 each supply 256 sequences per length from the same test library. The first 40,000 training images supply training tasks and the final 10,000 are reserved for selection. The PC solver uses 1000 outer steps and 100 steps per chain. We report the 3000-step head comparison and retain both 1000- and 3000-step snapshots in the summaries. Each sequence uses the same query set across candidates. Intervals use 2000 paired bootstrap resamples stratified by input seed and condition on the fitted models, without multiplicity correction. We measure normalized mean squared error (NMSE) separately for each sequence, then average over sequences. For 64 query answers $Y_j$, let $S_Y^2$ be their sample variance. The score is $\sum_j(f_j-Y_j)^2/[64\max(S_Y^2,\epsilon_0)]$, with $\epsilon_0=10^{-8}$ for images and $10^{-6}$ for words and molecules. The image intervention protocol caps the score at 1000. No displayed image intervention reached this cap.
+
+\paragraph{Geometry interventions.}
+Factor a full-row-rank projection $\theta=L U^\top$ with $L=(\theta\theta^\top)^{1/2}$ and $U^\top U=I_m$. W sets $L$ to $\sqrt{\mathrm{tr}(L^2)/m}\,I_m$. T replaces $U$ by an orthonormal frame in the training PCA space aligned by orthogonal Procrustes, leaving $L$ fixed. Native features are upper-triangular products without $\sqrt2$ scaling, fitted to squared magnitudes. The second head uses a centered, normalized quadratic kernel. In the path intervention, $00$ uses the frozen PC parameters with both inputs disabled. The separately trained multiplier-free solver scores $.336/.326$ on the new $2m$ tasks. These controls answer different questions.
+
+\paragraph{Frozen paths and trained heads.}
+We freeze the PCA solver, including its 32 initializations, and independently switch the two multiplier inputs on or off. For a common current state and fixed activity, the weight path adds $(K^\top K+(\mu+p)I)^{-1}K^\top\lambda^+/\rho$. The activity path changes the center in \eqref{eq:softbridge}. Removing both gives NMSE $.457/.441$, using the activity path alone gives $.325/.341$, and using the weight path alone gives $.494/.481$. Together they give $.178/.177$ (Figure~\ref{fig:geometry}b). The interaction $E_{11}-E_{10}-E_{01}+E_{00}$ is $-.183/-.205$. With a single start, the mean marginal effect of the weight path instead increases error. The conditional 95\% intervals for the 32-chain interaction are $[-.197,-.169]$ and $[-.219,-.189]$.
+We choose the original or T projection on training images for each quadratic head and length. All 16 choices favor T. On new measurements from the same test image library, the 32-chain solver scores $.178/.173$ against $.195/.196$ for the native quadratic head and $.193/.194$ for its centered variant (Figure~\ref{fig:geometry}c). The paired 95\% intervals for native head minus solver are $[.008,.026]$ and $[.015,.032]$. At eight chains the corresponding intervals are $[-.029,.0005]$ and $[-.020,.008]$. At 192 observations the ordering against 32-chain soft gradient descent reverses across seeds. The comparison uses different training and inference budgets (Appendix~\ref{app:details}).
+
+\begin{algorithm}[!ht]
+\caption{Image solver with residual weighting ($\rho=1$)}\label{alg:learner}
+\begin{algorithmic}[1]
+\Require $K,y,k_q$, trained $\mu,c,p_0,g,s_r,a_0,a_1$, starts, steps $T$, locked rule
+\State $G\gets K^\top K$, $p\gets p_0\,\mathrm{tr}(G)/d$
+\For{each start $w$ indexed by $j$}
+\State $\lambda\gets0$
+\For{$t=1,\ldots,T$}
+\State $z\gets Kw$, $r^2\gets\|y-|z|\|^2/n$
+\State $s\gets$ Gibbs average at center $z-\lambda$ and temperature $c r^2+10^{-6}$
+\State $\lambda\gets(\lambda+s-z)/(1+g r^2)$
+\State $w\gets(G+(\mu+p)I)^{-1}\{K^\top(s+\lambda)+p w\}$
+\EndFor
+\State $e_j\gets\|y-|Kw|\|^2/n$, $f_j\gets a_0 F_{\sqrt{s_r e_j+10^{-6}}}(k_q^\top w)+a_1$
+\EndFor
+\If{the rule selects one chain}
+\State $\omega\gets$ one-hot vector at the first minimum of $e$
+\Else
+\State $\omega\gets\mathrm{softmax}(-n(e/\max(10^{-12},\min_j e_j)-1)/(2T_w))$ for locked $T_w$
+\EndIf
+\State \Return $\sum_j\omega_j f_j$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Restricted memory control.}
+On the same image library, the nonlinear study uses task seeds 101821/101822, initializations 101701/101702 and 64 sequences per initialization and length. Full nonlinear solvers share the initialization, observations, objective, regularization and readout. Step sizes were selected on training images. Backpropagation uses 500 steps and predictive coding with and without multipliers uses 100. At $n=192$ the respective means are $.943/1.000$, $.279/.278$ and $.909/.945$. The restricted linear augmented solver scores $.245$ and has identical outputs across the two initializations. These are paired initialization controls, not independent training runs. A separate 16-unit GELU memory has 1121 adaptable parameters and no outer training. At $n=128$, the full augmented solver scores $.785/.765$ for two initializations, compared with $1.124/1.121$ for ordinary predictive coding and $1.275/1.266$ for gradient backpropagation. Restricting the augmented solver to a linear memory improves its mean to $.658$. A larger parameter set is therefore unnecessary for this comparison.
+
+\paragraph{Locked readout.}
+Algorithm~\ref{alg:learner} describes the image intervention and new measurements. At $n=128$ both seeds use $T_w=16$ at eight and 32 starts. At $n=192$ both use the smallest support residual at 32 starts. At eight starts seed 101301 uses $T_w=1$ and 101302 selects the smallest residual. These decisions precede evaluation. The 32-chain interaction at 128 observations therefore concerns weighted predictions.
+
+\paragraph{Cost.}
+For fixed $K$ and penalties, factoring the ridge system costs $O(nd^2+d^3)$ once. With the factor shared, each of $R$ chains needs $O(nd+d^2)$ per step and $O(n+d)$ working state beyond common inputs and factor. The matched recurrence stores $n$ residual coordinates. At $n=128$ recorded shared-CPU batch times for 16 sequences were $1032/1042$ ms for 32 chains before mixing and $6.25/6.41$ ms for the native T head. These measurements exclude training and offline selection.
+
+\begin{table}[h]
+\caption{\textbf{Numerical checks by requirement.} R2 conditions on convergence. R3 compares with the reference at truth. R5 reports a difference of two-seed means on held-out attributes, outside the independent-split bound.}
+\label{tab:mech}
+\centering\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llll}
+\toprule
+Check & Setting & Reference & Measured\\
+\midrule
+R1, ERM inflation $\alpha^\star=1+c_\sigma$ & $\sigma=0.2/0.5/0.8$, $n=64d$ & 1.0017/1.0231/1.0797 & 1.0024/1.0246/1.0862\\
+R2, fixed point $=$ ridge$(\mu_v)$ & $v\in\{0,\dots,10\}$, converged tasks (60--100\%) & 0 & $\leq4.4\times10^{-15}$\\
+R3, corrected residual ratio & $\sigma=.5$, $4d/8d$ & ideal calibration 1 & .888/.958\\
+R4, $\mathrm{NMSE}\geq\kappa_d(1-n/d)$ for $n<d$ & $n/d=0.5/0.75$, signs revealed & $\geq$ .487/.243 & .75/.45\\
+R4, best of 16 vs.\ average & $2d$, $\sigma=.1$, 1024 tasks & best .145 & mixture .141\\
+R5, selection minus better member & Graph, $2d/4d/8d$ & better member 0 & $-.044/+.005/+.004$\\
+R6, the Bayes oracle sits on $\flr(\nu)$ & $\nu=0.1/0.3/0.5$ & .223/.550/.776 & .224/.552/.778\\
+R6, predictor NMSE divided by $\flr(\nu)$ & $\nu\in[0.05,0.6]$, including an oracle probe & ratio $\geq1$ & minimum ratio 1.04\\
+Cubic bound is tight at $M=d$ & $d=8/16/32/64$, optimal features & .700/.833/.912/.955 & .697/.831/.914/.954\\
+\bottomrule
+\end{tabular}}
+\end{table}
+\subsection{Held-out attributes and the original image comparison}
+\paragraph{Text and graph.}
+Each member trains its own projection to $d=16$ keys from 64 PCA-whitened coordinates (Adam, learning rate .003, batch 64, 3000 steps, 30 inner iterations). Attributes are held out. Context and query pairs are sampled with replacement from an attribute's item pool. Whitening uses the full unlabeled pool. The original feature files were lost, so the results in Table~\ref{tab:real} use rebuilt GloVe features and a retrained GINE encoder, seeds 449003/449004, 1280 sequences per cell. Four folds with two members followed by both full fits cost ten member runs.
+
+\paragraph{Selection audit.}
+Historical counters pooled training and test contexts. We infer held-out choices by matching each archived selected score to the two rounded member scores. For $2d/4d/8d$ the counts compatible with PC-ALM are $594/449/309$ and $575/448/311$ on molecules, and $[398,399]/581/906$ and $368/[432,434]/731$ on words, each out of 1280. Intervals reflect ties in the saved scores.
+
+\paragraph{Reading the curves.}
+The curves in Figure~\ref{fig:real} use the same two-seed averages as Table~\ref{tab:real}. Single-pass GD makes one update per support chunk. Full-batch GD reuses the support. GD-soft uses a smoothed target. Each member has its own learned projection on the attribute tasks. The projected-image probe uses the true image projected into the code and serves only as an evaluation reference.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_real.pdf}
+\caption{\textbf{Held-out task curves.} The original comparison in Table~\ref{tab:real} with eight chains on images.}
+\label{fig:real}
+\end{figure}
+
+\section{Retraining and task controls}\label{app:extended}
+
+\paragraph{Measurement tasks.}
+We use seeds 1218101 and 1218102 and share 256 test tasks across them. Each method fits 308 parameters with Adam at .02, 192 updates with batches of eight per initialization, and two initial schedules (flat and periodic). We choose among eight snapshots on 96 validation tasks per method and seed. All training gradients pass through 100 steps and the final mixture. Query labels on test tasks enter scoring only. The two seeds share the measurement streams, so they do not give 512 independent tasks.
+
+\paragraph{Stabilization.}
+At $\rho=1$ let $e=\|y-|Kw|\|^2/n$, $a=Kw-h$, $\ell=(1+ge)^{-1}$ and $S(a)$ be the soft activity. Then $h^+=\ell(S(a)-a)$ and the partial Jacobian holding $w$ and the residual scale fixed is $\ell(I-\partial_a S)$. A steep inverse can amplify a history perturbation even in a direction annihilated by $K^\top$. We cap the activity to $[-k|a|,k|a|]$ elementwise with $k=\max(2,8e/(\|y\|^2/n+10^{-6}))$. On a feasible positive half-interval the uncapped map is increasing and concave from zero. Its derivative is bounded by its secant wherever the cap is inactive. Outside the feasible interval its slope is at most $(1+2/\mathrm{e})/3$ by differentiating the two clipped candidates. By symmetry, for $k=2$ the partial Jacobian norm is at most $\ell$ almost everywhere. This argument leaves the coupled state dynamics uncontrolled.
+
+After observing instability in training, we locked a supplementary intervention before validation and scoring. For a learned nonnegative increment $b_t$ it centers the additional penalty at the previous memory, giving
+\[
+ \min_u \|Ku-t\|^2+\mu\|u\|^2+(p+b_t)\|u-w\|^2 .
+\]
+We use both changes for Full and Reset without gradient clipping. Reset sets the input $h$ to zero at each step and retains the current correction. A separate control keeps $b_t\|u\|^2$ in place of $b_t\|u-w\|^2$. Its average NMSE with the activity cap and no clipping is $.23389$. The original Full exceeded gradient norm one in 754 of 768 outer updates, compared with 10 of 768 after both changes. This comparison combines changes in training and dynamics.
+
+\paragraph{Matched history contrast.}
+Full and Reset score $.16960/.25528$ and $.16871/.25096$ for the two seeds. Conditional 95\% paired intervals for Reset minus Full are $[.06640,.10733]$ and $[.06295,.10458]$ from 5000 task resamples stratified by measurement stream. The runs share a chain-step budget. Timings exclude common spectral preprocessing and data loading. Persistent history requires $32\times128$ double-precision entries per task. Neither timing nor the intervals cover the cost of the preliminary stability study.
+
+\paragraph{Pretrained representation.}
+We freeze the ImageNet-pretrained ResNet-50 \citep{he2016resnet} from torchvision (V1 weights), resize to 256, center crop to 224 and extract 2048 pooled coordinates. We learn a 64-dimensional PCA basis on 40,000 training images and reserve 10,000 for validation. A common scale sets the covariance trace to 64. Each test task samples 128 support and 64 query images without replacement within the task. The controlled teacher is $|k^\top b|$ with independent $b\sim\mathcal N(0,I/64)$ per task and external support noise as above. We keep the targets unchanged under whitening. Full, Reset and zero-centered dynamic ridge obtain $.00147$, $.07967$ and $.05854$ NMSE in whitened coordinates. The median Gram condition number falls from $243.36$ to $31.82$. One test task (index 234) contributes $90.8\%$ and $87.3\%$ of Full's summed errors for seed 1218301 before and after whitening. We retain it. These means do not establish a benefit from whitening.
+
+In the separately trained binary control, the solver sees only support features and binary labels. We draw five classes uniformly as positive for each task, train on squared error with query normalization and threshold predictions at $.5$. The linear reference has an intercept and penalty one. We use the same 32 starts and 100 steps for iterative solvers. Each of seeds 1218301 and 1218302 uses two initial schedules, 192 outer batches of eight per schedule and a validation choice among eight checkpoints on 96 tasks. They share 256 test tasks. The classification extension was specified during amplitude training before validation or test evaluation. This control lies outside the Gaussian observation model.
+
+\paragraph{DCT signs.}
+For each of 2048 test images we draw one interior $8\times8$ luminance block. We supply the top and left neighbors, known coefficients and magnitudes of the nine AC coefficients with $1\leq u+v\leq3$ after uniform quantization with step eight. The closed-form control uses 32 starts with one solve each. The targets are 16,961 nonzero signs across blocks. A learned gate mixes probabilities at steps four and 100. Full retains chain-specific credit. The shared variant uses the chain mean of newly generated history from step five. The dynamic comparator uses an adaptive ridge schedule. Iterative runs share 32 starts and 100 steps. We average log losses over two training seeds (1218701 and 1218702) and both initial schedules, each trained on 96 batches of 32 images. Frozen substitutions reuse Full's parameters. The image library has been used in other studies. We report bits per unknown sign, excluding magnitude and file costs. The squared-risk identity in \eqref{eq:criterion} concerns a different loss.
+
+\clearpage
+\section{Paired tests of the six requirements}\label{app:paired}
+
+\subsection{Observation and scale (R1, R3)}\label{app:scale}
+Where does noise enter the observation? Write $m=k^\top u$, $a=|m|$ and $\epsilon\sim\mathcal N(0,\sigma^2)$ with $\sigma>0$. Consider $Y=|m+\epsilon|$ and $Y=(a+\epsilon)_+$. Their conditional means are $\Fsig(m)$ and $G_\sigma(m)=a\Phi(a/\sigma)+\sigma\phi(a/\sigma)$, respectively. Here $\Phi$ and $\phi$ denote the standard normal distribution and density. Since $|s|=2s_+-s$, $\Fsig=2G_\sigma-a$. Interchanging the two means at known $m$ costs $(G_\sigma-a)^2$ in squared risk. With continuous measurements only the second model has an atom at zero. Classifying a support set as clipped upon observing any zero misses a clipped set with probability $\prod_i\Phi(a_i/\sigma)$ given its keys and teacher. At resolution $.05$, a folded value below $.025$ also rounds to zero. With $n=192$ and $\sigma=.5$, this causes false detections on $95.3\%$ of Gaussian and $94.8\%$ of image tasks.
+
+\paragraph{A conditional calculation.}
+Fit a direction on one half of the support. On the other half retain all rows or the half with largest absolute predicted values. Sign their magnitudes by the pilot direction to obtain a vector $z$. Write $P$ for the least-squares projector on these rows and $M=I-P$. Conditional on the teacher, pilot and remaining keys, set $b=\Ex z-m$ and $V_i=\mathrm{Var}(z_i)$. The selected signs and rows are fixed under this conditioning. Since $Mm=0$ and the second half has independent noise,
+\begin{equation}
+ \Ex\frac{z^\top Mz}{\mathrm{tr}M}-\sigma^2
+ =\frac{\|Mb\|^2+\sum_i M_{ii}(V_i-\sigma^2)}{\mathrm{tr}M}.
+ \label{eq:scale-pair}
+\end{equation}
+Folding gives $V_i=m_i^2+\sigma^2-\Fsig(m_i)^2\leq\sigma^2$. The terms can offset one another. For Gaussian keys at $n=192$ and $\sigma=.5$, screening reduces sign disagreement up to global reversal from $8.49\%$ to $.25\%$. The two normalized terms change from $(.04147,-.06847)$ to $(.00189,-.02329)$. Screening also leaves only six residual degrees of freedom per half at $n=72$.
+
+\begin{table}[h]
+\centering\small
+\caption{\textbf{Estimating the noise from the support.} Folded observations at $\sigma=.5$. We report absolute error in estimating $\sigma^2$ and squared distance to the teacher's conditional mean. DF uses $\mathrm{RSS}/(n-\mathrm{tr}H)$. All and High use the two splits above, pooling sums of squares and degrees of freedom after exchanging halves.}
+\label{tab:scale}
+\begin{tabular}{lr rrr rrr}
+\toprule
+&&\multicolumn{3}{c}{Variance MAE}&\multicolumn{3}{c}{Excess risk}\\
+Keys & $n$ & DF & All & High & DF & All & High\\
+\midrule
+Gaussian & 72 & .05810 & .12454 & .08936 & .05610 & .05310 & .05657\\
+ResNet-50 & 72 & .05800 & .11545 & .10192 & .06164 & .05758 & .06276\\
+Gaussian & 192 & .04206 & .03300 & .03525 & .01486 & .01450 & .01461\\
+ResNet-50 & 192 & .04319 & .03377 & .03583 & .01647 & .01609 & .01611\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Protocol and readout.}
+Each condition uses two streams of 96 tasks, $d=12$, random unit teachers and 128 queries per task. The image keys are twelve whitened principal coordinates of frozen ResNet-50 features on CIFAR-10. The labels here are synthetic. We run eight starts for 48 hard steps with $(\rho,v,\mu)=(1,.1,.001)$, retain the lowest residual and refine the full fit for 16 steps. The two extra half fits cost $.42$ and $.37$ ms per task on Gaussian and image keys at $n=192$, $\sigma=.5$. The supplement crosses two inversions and three readouts at noise $.2$ and $.5$.
+
+At $n=192$ and $\sigma=.5$ the paired reductions in excess risk from DF to High are $.000255$ and $.000364$, with $95\%$ intervals $[.000134,.000376]$ and $[.000207,.000523]$. Noisy query MSE falls from $.19880$ to $.19858$ and from $.20010$ to $.19970$. Using all rows gives slightly lower mean excess risk than screening. In a post hoc check we exchanged the two fitted memories and readout scales, averaging the marginal change over both replacement orders. The readout accounts for $69.4\%$ and $68.5\%$ of the improvement. Against clean magnitudes the same folded predictions worsen from $.03376$ to $.03592$ and from $.03536$ to $.03741$. The query target matters even at a fixed noise level.
+
+\clearpage
+\subsection{History and posterior mixing (R2, R4)}\label{app:pool}
+Does keeping a residual help find useful directions, or does the gain come from combining directions already found? We use Gaussian keys, $u\sim\mathcal N(0,I/d)$, $d=4$ and known $\sigma=.3$ before folding. Put $\alpha=d\sigma^2$, $A=K^\top K+\alpha I$, $R=A^{-1}K^\top$ and $t_b=b\odot y$. Completing the square gives $u\mid b,K,y\sim\mathcal N(Rt_b,\sigma^2 A^{-1})$. Both the Jacobian magnitude and the Gaussian determinant are common across assignments. Thus for query $q$,
+\begin{equation}
+ \pi_b\propto \exp\!\left(\frac{t_b^\top KRt_b}{2\sigma^2}\right),\qquad
+ f_b=F_{\sigma\sqrt{1+q^\top A^{-1}q}}(q^\top Rt_b),\qquad f_*=\sum_b\pi_b f_b .
+ \label{eq:pool-truth}
+\end{equation}
+Global reversal leaves $\pi_b$ and $f_b$ unchanged. We sum over $2^{n-1}$ assignments for scoring. Squared distance to $f_*$ measures excess over the best predictor with the same support. Table~\ref{tab:scale} instead uses the conditional mean given the teacher.
+
+\paragraph{Same ridge, different history.}
+We use the soft target $t=T_\tau(y,a)$ from R1 at $a=Kw-h$. Set $s=(1-\gamma)t+\gamma a$, $\rho=2\gamma/(1-\gamma)$ and $v=(2-\rho)/\rho^2$. Carry $h=\lambda/\rho$ across steps, rescaling $\lambda$ when $\rho$ changes. Then $h^+=(s-a)/(1+\rho v)=\gamma(t-a)$ and $s+h^+=t$, so $w^+=Rt$. This extension replaces the hard target in \eqref{eq:rec}. It differs from averaging constrained half-line minimizers. Direct vector feedback reproduces the activity implementation within $1.6\times10^{-11}$. Reset sets $h=0$. Fixed learns one $\gamma$. Adaptive uses half a sigmoid of a step-specific affine function of log relative residual energy and its log change. Dynamic uses the same inputs to scale $\alpha$ exponentially without carrying $h$.
+
+\begin{table}[h]
+\centering\small
+\caption{\textbf{Error relative to the exact posterior prediction.} The trained readout averages soft predictions. For the pool test we harden the final signs and refit each branch with $R$. Best selects the most probable branch found. Mix normalizes posterior mass over unique branches found. Time is the median CPU time per task in batches of 128 for the trained readout at $n=8$.}
+\label{tab:pool}
+\begin{tabular}{l rrr rrr r}
+\toprule
+&\multicolumn{3}{c}{$n=8$}&\multicolumn{3}{c}{$n=12$}&\\
+Method & Trained & Best & Mix & Trained & Best & Mix & ms\\
+\midrule
+Reset & .03040 & .03735 & .02380 & .01105 & .01869 & .01188 & .0231\\
+Fixed & .02141 & .02803 & .01713 & .00834 & .01608 & .01014 & .0251\\
+Adaptive & .02309 & .03162 & .01911 & .00820 & .01587 & .00942 & .0390\\
+Dynamic & .02636 & .03698 & .02376 & .01071 & .01860 & .01180 & .0346\\
+Kernel & .08905 & -- & -- & .10316 & -- & -- & .0035\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Training and contrasts.}
+All iterative methods share eight starts and twelve steps. Each learns the inversion temperature and a softmax scale on negative support squared error. Each chain uses the scale in \eqref{eq:pool-truth}. Kernel fits $y^2-\sigma^2$ with $1+(k^\top q/d)^2$ and learns a penalty, gain and intercept. Each method uses 96 Adam batches of 32 tasks. We select among four checkpoints on 64 validation tasks. Each of two streams supplies 128 test tasks with 32 queries. At $n=8$ we require lower excess risk in both streams and a positive lower confidence limit against each comparator. Reset minus Adaptive is $.00731$ $[.00093,.01594]$, Fixed minus Adaptive is $-.00168$ $[-.00648,.00151]$ and Dynamic minus Adaptive is $.00327$ $[-.00264,.01152]$. Adaptive fails the joint test.
+
+\paragraph{Holding the pool fixed.}
+For a pool $S$ of mass $p$, $f_S-f_*=(1-p)(f_S-f_{\bar S})$ when $0<p<1$. The omitted branches matter through their disagreement with the retained ones. Adaptive finds $2.62$ unique branches on average, covering $27.1\%$ of the mass at $n=8$. Within this pool, Best minus Mix is $.01252$ $[.01013,.01506]$. Noisy MSE falls from $.20415$ to $.18684$. Counting duplicate branches repeatedly gives excess $.02135$, equal weights over unique branches $.09121$. The interval for Mix minus the original trained readout includes zero. Pool weights require only the energies of the branches found.
+
+\clearpage
+\subsection{Solver selection and representation (R5, R6)}\label{app:routes}
+How much of a solver choice depends on the geometry of a frozen representation? We test one new target per domain. A task consists of 64 support pairs and 32 query pairs with no entity repeated within the task. Each key is the difference of two feature vectors divided by $\sqrt{2}$. The observation is the absolute difference of their attributes. Loss is query MSE divided by the mean squared support observation. Each fold uses the root mean square of its training observations for scaling. We restore the original units before comparing predictions.
+
+\paragraph{Data.}
+On MRC we use single-word GloVe vectors. Development uses familiarity on 3,775 words and testing uses the Paivio meaningfulness norm on 884 disjoint words. On QM9 the development target is polarizability on the 110,000 molecules used for GINE pretraining. Testing uses maximum interatomic distance, including hydrogen, on the remaining 20,831 molecules. For ResNet-50 we use the mean pixel channel range on 40,000 CIFAR-10 training images and mean luminance on the 10,000 test images. The representations and source libraries have appeared in earlier experiments. For each domain we draw 64 development tasks and two streams of 64 test tasks.
+
+\paragraph{Selection versus averaging.}
+Member A uses 24 hard history steps, eight starts, $\rho=1,v=.1,\mu=8$ and the smallest support residual. Member B fits amplitudes with kernel $1+(k^\top q/12)^2$ and penalty one, clipping negative predictions at zero. Neither member receives outer updates. Each gets four held-out folds and one full refit. The development winner uses only one full fit at deployment. For fold predictions $a,b$ put $d'=a-b$ and $T=\langle d',y-b\rangle$. The squared loss of $b+\omega d'$ differs from that of $b$ by $(\omega^2\|d'\|^2-2\omega T)/n$. Choose A if $2T\geq\|d'\|^2$. The convex blend clips $T/\|d'\|^2$ to $[0,1]$ and takes A on ties with $d'=0$.
+
+Let $J$ indicate selection of A, $G=L_q(B)-L_q(A)$ for the full refits, and $c$ be the mean squared support magnitude. Expanding the squared losses gives
+\begin{equation}
+ L_q((A+B)/2)-L_q(JA+(1-J)B)
+ =(J-1/2)G-\frac{\|A-B\|^2}{4n_qc}.
+ \label{eq:selection-gap}
+\end{equation}
+Selection must offset the error removed by averaging. On the original coordinates the two terms on the right average $.0574$ and $.0492$ for molecules. After rescaling they average $.0048$ and $.0618$. Within either metric, both rules use the same ten fits.
+
+\begin{table}[h]
+\centering\small
+\caption{\textbf{New attribute pairs.} Mean predicts the support average. Dev uses the member chosen on development tasks. Select, Avg and Blend share all fits. Flip is the fraction of decisions changed by rescaling relative to the original coordinates.}
+\label{tab:routes}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ll rrrrrrr r}
+\toprule
+Target & Metric & Mean & A & B & Dev & Select & Avg & Blend & Flip\\
+\midrule
+Words & Original & .3762 & .5675 & .3925 & .3925 & .3950 & .4267 & .3949 & --\\
+ & Scaled & .3762 & .5534 & .4925 & .5534 & .5079 & .4561 & .4661 & .273\\
+Molecules & Original & .4258 & .5520 & .4204 & .5520 & .4288 & .4371 & .4229 & --\\
+ & Scaled & .4258 & .5517 & .5165 & .5517 & .5293 & .4723 & .4896 & .375\\
+Images & Original & .3942 & .5984 & .4246 & .4246 & .4263 & .4574 & .4262 & --\\
+ & Scaled & .3942 & .6143 & .5364 & .5364 & .5666 & .5057 & .5136 & .344\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{A change of coordinates.}
+Start with twelve whitened principal coordinates. Right-multiply the keys by $D=\mathrm{diag}(2I_6,I_6/2)$ and use $D^{-1}w_0$. With penalty matrix $\mu D^\top D$ the new ridge solution is $D^{-1}w$ at every step by induction on the unchanged projections and multipliers. Using $D^{-1}D^{-\top}$ in the kernel restores its inner products as well. All 384 decisions return to their original values. Replacing coordinates 7--12 with 13--18 instead changes the visible subspace. Selection losses then become $.4023$, $.4246$ and $.4402$.
+
+On the original coordinates, Select beats Dev only for molecules, by $.1233$ $[.1012,.1458]$. The gain over Avg there is $.0083$ $[-.0035,.0200]$. In this setting, B alone also beats Select. The support mean beats Select in all three domains. Ten fits cost $.639$--$.675$ ms per task versus $.09$--$.11$ ms for Dev on cached keys. Intervals throughout this appendix use 5,000 paired task resamples within streams and condition on the fitted models and available libraries.
+
+\end{document}
