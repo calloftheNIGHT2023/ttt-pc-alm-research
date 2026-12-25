@@ -1,3 +1,43 @@
+# Six decisions in test-time self-iteration
+
+The opening example admits two answers from the same evidence. A second example admits a unique answer up to a sign, yet an iteration can preserve a wrong fit. These cases motivate the distinction between uncertainty about the answer and an error in computing it.
+
+| Requirement | Derivation | Evidence and interpretation |
+|---|---|---|
+| R1 Observation consistency | Section 2.1 and Appendix A.1 | Figure 1c tests scale. Figure 2a tests inversion starting at truth. The clean image target and externally corrupted support have another noise law. |
+| R2 Dual relaxation | Sections 2.2 and 3, Appendix A.2 | Figure 1d/f, Figure 2b/f and Figure 3b separate the fixed-point identity, assignment changes and the frozen paths. The trained history contrast uses its own dynamic proximal rule. |
+| R3 Noise estimation | Section 2.3 and Appendix A.3 | Figure 2c compares with an independently estimated amplitude residual at truth. Adaptive signs leave a gap. |
+| R4 Posterior mixture | Section 2.4 and Appendix A.4 | Figure 1b concerns information. Figure 2d separates search and averaging in q1. Section 4 gives the q3 check separately. Figure 3c and DCT coding show why the readout matters. |
+| R5 Regime selection | Section 2.5 and Appendix A.5 | Table 1 and Figure 4 show held-out members as well as the selected pipeline. Four-fold selection has a different cost and validation dependence from the bound. |
+| R6 Representation | Section 2.6 and Appendix A.6 | Figure 1a tests the analytic floor. Figure 2e perturbs solver knobs. Figure 3a changes the metric. Appendix D contrasts controlled targets and real binary labels on one pretrained encoder. |
+
+Appendix B treats a separate cubic feature-span result. Appendix C gives the original solver, budget and sampling details. Appendix D supplies the retrained controls. Historical identifiers retain their original numbering.
+
+## Paired evidence in Appendix E
+
+| Location | Question and comparison | What the data establish | Audit in the extracted supplement |
+|---|---|---|---|
+| E.1, Eq. 13, Table 4 | How does cross-fitting change variance estimation and prediction at a fixed observation law? | High beats DF on both measures for 192 folded supports. At 72, screening worsens variance MAE. The memory and readout swap is post hoc. | `geometry_credit/observation_scale/audit.py` |
+| E.2, Eq. 14, Table 5 | Can history improve the candidate pool, and can averaging help within that pool? | At eight supports Adaptive does not clear both Fixed and Dynamic. On Adaptive's fixed, refitted branches, Mix lowers excess risk by 39.58% over Best. | `geometry_credit/posterior_credit/audit.py` |
+| E.3, Eq. 15, Table 6 | Does the support decision survive a change of coordinates? | Scaling changes 35, 48 and 44 choices. Compensating both metrics recovers all 384 original choices. On the original coordinates the support mean beats selection for all three attributes. | `geometry_credit/selection_geometry/audit.py` |
+
+Table 4 uses excess over the teacher's conditional mean. Table 5 uses excess over the posterior predictor. Table 6 divides query MSE by the mean squared support magnitude. Their numerical values are on different scales.
+
+## Earlier exhibit plans and retired scope
+
+### Representation geometry at inference time
+
+The signed ridge fit is conditional on the assigned signs. The minimum margin is a function of the entire ridge smoother. The hard solver imposes a threshold on that margin. Matching the regression exactly exposes a residual recurrence and yields a strict two-step separation on a specified task. A changing penalty schedule and a quadratic interpolation provide counterexamples to broader necessity.
+
+| Evidence | Question |
+|---|---|
+| Figure 1 | Does the hard model predict the oracle, the fitted weights and the two-step query risk? |
+| Figure 2 | How do noise, leakage, chain count and the number of updates affect the relevant quantities? |
+| Figure 3 | What changes under fixed geometric and credit interventions, then on fresh measurement tasks? |
+| Table 1 and Figure 4 | How does the selected pipeline compare with each member on held-out tasks? |
+
+## Archived exhibit proposal
+
 # Story and exhibit plan
 
 ## Working title
