@@ -1,4 +1,47 @@
-# TTT × PC-ALM：少样本上下文适应中的局部信用与分支探索
+# 推理时自迭代需要什么样的基座和内循环
+
+[论文 PDF](https://github.com/calloftheNIGHT2023/ttt-pc-alm-research/blob/c3ce7073703160829dd8d474a8b898a754bf3c8c/paper_claude/main.pdf) · [LaTeX](https://github.com/calloftheNIGHT2023/ttt-pc-alm-research/blob/c3ce7073703160829dd8d474a8b898a754bf3c8c/paper_claude/main.tex) · [补充包](https://github.com/calloftheNIGHT2023/ttt-pc-alm-research/blob/c3ce7073703160829dd8d474a8b898a754bf3c8c/paper_claude/supplementary_code_anonymized.zip) · [论文构建与核对说明](https://github.com/calloftheNIGHT2023/ttt-pc-alm-research/blob/c3ce7073703160829dd8d474a8b898a754bf3c8c/paper_claude/BUILD.md)
+
+**核心问题**　给定同一批支持观测，模型什么时候能靠反复更新记忆，更准确地回答后续问题？本文从存在方向歧义的观测出发，研究观测一致性、对偶松弛、噪声估计、后验混合、区间选择与表示。六条按报告 450 第 10 节排序。TTT × PC-ALM 提供一个能逐步拆开的具体实现。
+
+[六条推导、实验与缺口](geometry_credit/REQUIREMENTS.zh-CN.md) · [同岭证明与实验索引](geometry_credit/README.md) · [复核数值及来源哈希](geometry_credit/requirements_checks.json)
+
+[R1 和 R3 的方差与读出](geometry_credit/observation_scale/RESULTS.md) · [R2 和 R4 的精确后验比较](geometry_credit/posterior_credit/RESULTS.md) · [R5 和 R6 的真实属性对照](geometry_credit/selection_geometry/RESULTS.md)
+
+新增三组实验只支持有条件的结论。在 192 条支持、标准差 0.5 的折叠观测上，交叉拟合相对自由度校正改善噪声估计和后续预测。在 8 条支持的高斯任务上，固定自适应求解器找到的同一批分支时，去重加权使后验超额风险从 0.03162 降到 0.01911。三项真实属性上，校正坐标变换后 384 次求解器选择全部恢复。自适应松弛、跨域选择均未通过各自的强基线标准。
+
+论文附录 E 的表 4、5、6 依次对应上述三组实验。[论文与补充包同步记录](geometry_credit/paper_sync.json)保存本次构建哈希。[核对脚本](geometry_credit/check_paper_sync.py)逐行比较实验记录、TeX 和导出的 PDF，并检查补充包内容与链接。
+
+论文与实验代码分别位于 `paper-claude` 和 `lifted-credit-mainline` 分支。论文链接固定到配套提交 `c3ce707`。在本分支仓库根目录，使用下列命令核验同一版本，需额外安装 pypdf。
+
+```powershell
+git fetch origin paper-claude
+git worktree add --detach ../ttt-paper-check c3ce7073703160829dd8d474a8b898a754bf3c8c
+python -B geometry_credit/check_paper_sync.py ../ttt-paper-check/paper_claude
+```
+
+|证据层次|已复核的结果|结论范围|
+|---|---|---|
+|数学判据|同一岭算子下，两步例子的查询 MSE 从 5/16 到 1/20|历史可以改变方向。可变岭日程也可以解出该例|
+|求解器机制|PCA-64 相同链步的跨步记忆 0.16916，当步修正 0.25312|两边独立训练，比较限于该控制器和幅度预测|
+|NLP 与 Graph|分子属性 2d 时选择器 0.809，8d 时 GD-soft 0.613 优于选择器 0.617|四折和重拟合合计十次成员运行。各成员投影单独训练|
+|预训练视觉基座|ResNet-50 受控幅度任务中历史受益，五对五分类时线性岭 75.79% 高于 Full 72.88%|同一表示上的任务变化|
+|多解读出|DCT 符号任务上动态岭 0.64210 bit，跨链共享 0.64977 bit|冻结模型内干预的改善没有转化为独立重训练优势|
+
+在含本地结果的工作区或解压补充材料后执行。第一项仅依赖标准库和脚本本身，其余检查需要对应实验记录，完整复核需 NumPy 与 SciPy。下列命令不会启动模型训练。
+
+```text
+python -B geometry_credit/verify.py
+python -B geometry_credit/audit_routes.py
+python -B geometry_credit/check_requirements.py
+python -B geometry_credit/observation_scale/audit.py
+python -B geometry_credit/posterior_credit/audit.py
+python -B geometry_credit/selection_geometry/audit.py
+```
+
+本文所说的自迭代指作答前在支持集上反复更新任务记忆。梯度对照是相应的任务内更新，完整官方 TTT-MLP 与全网络适应仍在结论范围之外。下方保留原始时间线。
+
+## 2026-09-23 历史快照
 
 阶段性研究快照，2026-09-23。目标是在相同观察、先验和完整资源预算下，找到局部乘子相对强回归与同参数优化器的独立任务收益。
 

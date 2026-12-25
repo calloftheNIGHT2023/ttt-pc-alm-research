@@ -293,7 +293,8 @@ for name in args.models:
     (out / 'results.json').write_text(json.dumps(dict(names=names, train=[names[i] for i in train_attr], test=[names[i] for i in test_attr], results=results), indent=1))
 if args.select_pair:
     MA, MB = trained['ttt_pcalm_prox'], trained['ttt_gd_soft']
-    stats = dict(chose_pcalm=[], n=[])
+    # Count individual sequences. The two splits must never share a denominator.
+    stats = {}
 
     def cv_error(model, o, y, w0, F=4):
         n = y.shape[1]; err = torch.zeros(y.shape[0], device=dev)
@@ -307,15 +308,22 @@ if args.select_pair:
     def select_fn(o, y, oq, w0, j):
         ea, eb = cv_error(MA, o, y, w0), cv_error(MB, o, y, w0)
         pick = (ea <= eb)[:, None]
-        stats['chose_pcalm'].append(float(pick.float().mean())); stats['n'].append(int(y.shape[1]))
+        counter = stats.setdefault(str(y.shape[1] / d), [0, 0])
+        counter[0] += int(pick.sum().item())
+        counter[1] += pick.numel()
         return torch.where(pick, MA(o, y, oq, w0), MB(o, y, oq, w0))
 
     with torch.no_grad():
         t0 = time.perf_counter()
-        results['select_cv'] = dict(eval_test=evaluate(select_fn, test_attr, 'test'), eval_train=evaluate(select_fn, train_attr, 'train'),
-                                    seconds=time.perf_counter() - t0)
-        ns = sorted(set(stats['n']))
-        results['select_cv']['fraction_choosing_pcalm'] = {str(n / d): float(np.mean([c for c, m in zip(stats['chose_pcalm'], stats['n']) if m == n])) for n in ns}
+        selection = {}
+        for split, attrs in (('test', test_attr), ('train', train_attr)):
+            stats.clear()
+            selection['eval_' + split] = evaluate(select_fn, attrs, split)
+            selection['route_counts_' + split] = {k: dict(pc=a, total=b) for k, (a, b) in stats.items()}
+            selection['fraction_choosing_pcalm_' + split] = {k: a / b for k, (a, b) in stats.items()}
+        selection['fraction_choosing_pcalm'] = selection['fraction_choosing_pcalm_test']
+        selection['seconds'] = time.perf_counter() - t0
+        results['select_cv'] = selection
     r = results['select_cv']
     print("== select_cv: held-out attrs pooled NMSE " + '  '.join(f"n={k}d {v['pooled_nmse_mean']:.3f}/{v['pooled_nmse_median']:.3f}" for k, v in r['eval_test'].items())
           + f"  | chose PC-ALM {r['fraction_choosing_pcalm']}", flush=True)
